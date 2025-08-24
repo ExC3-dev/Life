@@ -1,0 +1,1084 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Life</title>
+<style>
+html,body{height:100%;margin:0;background:#000;overflow:hidden}
+canvas{display:block;background:transparent;image-rendering:pixelated}
+#screen{position:fixed;left:0;top:0}
+.note{position:fixed;left:8px;bottom:8px;color:#9aa;font-family:monospace;font-size:12px;background:rgba(0,0,0,0.28);padding:6px 8px;border-radius:6px;z-index:10}
+#inspect{position:fixed;right:8px;top:8px;color:#cfe;font-family:monospace;font-size:12px;background:rgba(0,0,0,0.36);padding:8px;border-radius:8px;max-width:420px;z-index:11;display:none}
+#inspect pre{margin:0;white-space:pre-wrap;word-break:break-word;color:#9fd}
+#builder{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(8,8,10,0.98);color:#def;padding:14px;border-radius:10px;font-family:monospace;z-index:20;max-width:900px;display:none}
+#builder .left{width:58%;float:left;padding-right:10px;box-sizing:border-box}
+#builder .right{width:40%;float:right;box-sizing:border-box}
+#pixelCanvas{background:#07070a;display:block;border:1px solid #223;width:360px;height:360px;image-rendering:pixelated;cursor:crosshair}
+#builder label{display:block;margin-top:8px;font-size:13px}
+#builder select,#builder input[type="text"],#builder textarea{width:100%;box-sizing:border-box;padding:6px;background:#0b0b0d;border:1px solid #223;border-radius:6px;color:#dfd}
+#builder .row{display:flex;gap:8px}
+#builder .row> *{flex:1}
+#builder button{margin-top:10px;padding:8px 10px;border-radius:6px;background:#1a1a2a;color:#cfe;border:none;cursor:pointer}
+#builder .small{font-size:11px;color:#9aa}
+.clearfix::after{content:"";display:block;clear:both}
+.presets{display:flex;gap:8px;margin-top:8px}
+.presets button{flex:1;padding:6px;border-radius:6px;background:#111;color:#cdf;border:1px solid #244;cursor:pointer}
+.prims{max-height:180px;overflow:auto;padding:6px;background:#051018;border-radius:6px;margin-top:6px;border:1px solid #123}
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+<div class="note">P pause • R restart • +/- speed • D open builder • Click organism to inspect</div>
+<div id="inspect"><strong>Agent:</strong><pre id="inspectText"></pre></div>
+
+<div id="builder" aria-hidden="true">
+  <div class="left">
+    <strong>Builder</strong>
+    <canvas id="pixelCanvas" width="16" height="16"></canvas>
+    <div class="row" style="margin-top:8px">
+      <div><label>Grid size X</label><input id="gridW" type="text" value="11"/></div>
+      <div><label>Grid size Y</label><input id="gridH" type="text" value="11"/></div>
+    </div>
+    <div class="row">
+      <div><label>Cell type</label><select id="cellType"></select></div>
+      <div><label>Paint mode</label><select id="paintMode"><option value="paint">Paint</option><option value="erase">Erase</option></select></div>
+    </div>
+    <div class="row">
+      <div><label>R</label><input id="builderR" type="text" value="0.6"/></div>
+      <div><label>G</label><input id="builderG" type="text" value="0.6"/></div>
+      <div><label>B</label><input id="builderB" type="text" value="0.4"/></div>
+    </div>
+    <label>Program (comma separated primitives)</label>
+    <input id="builderProg" type="text" value="huntAndThink,cellMove"/>
+    <div style="margin-top:8px">
+      <button id="placeOnMap">Place on Map</button>
+      <button id="restartWith">Restart with Organism</button>
+    </div>
+    <div class="small" style="margin-top:8px">Presets</div>
+    <div class="presets">
+      <button id="presetPlant">Plant</button>
+      <button id="presetHerb">Herbivore</button>
+      <button id="presetCarn">Carnivore</button>
+      <button id="presetScav">Scavenger</button>
+    </div>
+  </div>
+
+  <div class="right">
+    <label>Hover coords <span id="coordPreview">-,-</span></label>
+    <label>Cells list</label>
+    <textarea id="cellsList" rows="9"></textarea>
+    <label>Spawn count on restart</label>
+    <input id="builderCount" type="text" value="28"/>
+    <label>Export / Import JSON</label>
+    <textarea id="builderJSON" rows="6"></textarea>
+    <div style="display:flex;gap:8px">
+      <button id="exportBtn">Export JSON</button>
+      <button id="importBtn">Import JSON</button>
+      <button id="closeBuilder">Close</button>
+    </div>
+    <div class="small" style="margin-top:8px">Functions:</div>
+    <div class="prims" id="primsDoc"></div>
+  </div>
+
+  <div class="clearfix"></div>
+</div>
+
+<script>
+const CONFIG = {
+  GRID_W:260, GRID_H:146, INITIAL_AGENTS:220, MAX_AGENTS:2000, TICK_SPEED:1, TRAIL_FADE:0.92, TRAIL_ALPHA:180, AGENT_BASE_ENERGY:48, AGENT_METABOLISM:0.025, AGENT_MUT_STD:0.06, MOTION_MOVE_ENERGY:0.6
+}
+const screen = document.getElementById('screen')
+const screenCtx = screen.getContext('2d',{alpha:false})
+const L = document.createElement('canvas')
+const lctx = L.getContext('2d',{alpha:true})
+const trailCanvas = document.createElement('canvas')
+const trailCtx = trailCanvas.getContext('2d',{alpha:true})
+function resizeAll(){
+  L.width = CONFIG.GRID_W
+  L.height = CONFIG.GRID_H
+  trailCanvas.width = CONFIG.GRID_W
+  trailCanvas.height = CONFIG.GRID_H
+  screen.width = innerWidth
+  screen.height = innerHeight
+  screenCtx.imageSmoothingEnabled = false
+  lctx.imageSmoothingEnabled = false
+  trailCtx.imageSmoothingEnabled = false
+}
+addEventListener('resize', resizeAll)
+resizeAll()
+
+let corpseMass = new Float32Array(CONFIG.GRID_W * CONFIG.GRID_H)
+let corpseR = new Uint8Array(CONFIG.GRID_W * CONFIG.GRID_H)
+let corpseG = new Uint8Array(CONFIG.GRID_W * CONFIG.GRID_H)
+let corpseB = new Uint8Array(CONFIG.GRID_W * CONFIG.GRID_H)
+function idx(x,y){ return ((y|0)*CONFIG.GRID_W + (x|0))|0 }
+function initBuffers(){
+  corpseMass = new Float32Array(CONFIG.GRID_W * CONFIG.GRID_H)
+  corpseR = new Uint8Array(CONFIG.GRID_W * CONFIG.GRID_H)
+  corpseG = new Uint8Array(CONFIG.GRID_W * CONFIG.GRID_H)
+  corpseB = new Uint8Array(CONFIG.GRID_W * CONFIG.GRID_H)
+  lctx.clearRect(0,0,L.width,L.height)
+  trailCtx.clearRect(0,0,trailCanvas.width,trailCanvas.height)
+}
+initBuffers()
+
+const agents = []
+function rnd(a=0,b=1){ return a + Math.random()*(b-a) }
+function irnd(a,b){ return Math.floor(a + Math.random()*(b-a+1)) }
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)) }
+function wrapX(x){ if(x<0) return (x%CONFIG.GRID_W + CONFIG.GRID_W) % CONFIG.GRID_W; if(x>=CONFIG.GRID_W) return x%CONFIG.GRID_W; return x|0 }
+function wrapY(y){ if(y<0) return (y%CONFIG.GRID_H + CONFIG.GRID_H) % CONFIG.GRID_H; if(y>=CONFIG.GRID_H) return y%CONFIG.GRID_H; return y|0 }
+function wrapFloat(x,max){ if(x<0) return x+max; if(x>=max) return x-max; return x }
+function gauss(mean=0,sd=1){ let u=0,v=0; while(u===0) u=Math.random(); while(v===0) v=Math.random(); return mean + sd*Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v) }
+
+const CELL_TYPES = ['struct','motor','mouth','digest','attacker','armor','dissolve','repair','eye','sensor','brain','nerve','fin','jet','storage','camouflage','spine','shield','claw','harvester','filter','sponge','battery','photosynth','radar','stunner','cloak','builder','heater','cooler','magnet','glue','web','anchor','buoy']
+const CELL_STATS = {
+  struct:{mass:1,foodValue:0.8}, motor:{mass:1.1,foodValue:1.1}, mouth:{mass:0.8,foodValue:0.9},
+  digest:{mass:0.8,digestBonus:0.6,foodValue:0.9}, attacker:{mass:1,attack:2.2,foodValue:1.6}, armor:{mass:1.2,armor:1.2,foodValue:1.2},
+  dissolve:{mass:0.7,foodValue:0.6}, repair:{mass:0.8,repairBonus:0.5,foodValue:0.9}, eye:{mass:0.45,sense:0.9,foodValue:0.5},
+  sensor:{mass:0.6,sense:0.7,foodValue:0.5}, brain:{mass:1.1,programBonus:0.18,foodValue:2.0}, nerve:{mass:0.4,controlBonus:0.25,foodValue:0.5},
+  fin:{mass:0.9,thrustBonus:0.35,foodValue:0.95}, jet:{mass:1.1,thrustBonus:0.6,foodValue:1.1}, storage:{mass:0.6,stomachBonus:0.8,foodValue:0.5},
+  camouflage:{mass:0.6,stealth:0.5,foodValue:0.4}, spine:{mass:1,armor:0.6,foodValue:1}, shield:{mass:1.4,armor:1.8,foodValue:1.4},
+  claw:{mass:0.9,attack:1.4,foodValue:1.1}, harvester:{mass:0.9,plantBiteBonus:0.5,foodValue:0.8}, filter:{mass:0.6,corpseBiteBonus:0.65,foodValue:0.6},
+  sponge:{mass:0.7,foodValue:0.5}, battery:{mass:0.9,passiveEnergy:0.03,foodValue:0.4}, photosynth:{mass:0.7,photo:0.9,foodValue:0.3},
+  radar:{mass:0.6,sense:1.0,foodValue:0.6}, stunner:{mass:1.0,foodValue:1.2}, cloak:{mass:1.1,foodValue:1.3}, builder:{mass:1.1,foodValue:0.9},
+  heater:{mass:0.9,thermo:0.2,foodValue:0.5}, cooler:{mass:0.9,thermo:0.2,foodValue:0.5}, magnet:{mass:1.2,foodValue:1.0},
+  glue:{mass:0.7,foodValue:0.4}, web:{mass:0.6,foodValue:0.4}, anchor:{mass:1.0,foodValue:0.9}, buoy:{mass:0.4,foodValue:0.3}
+}
+const TYPE_COLOR = {}
+for(const t of CELL_TYPES){ TYPE_COLOR[t] = (t==='photosynth')? '#38b63f' : ('#'+(Math.floor(0x333333 + Math.random()*0xcccccc).toString(16).slice(0,6))) }
+
+const PRIMITIVES = ['cellMove','cellDigest','cellDissolve','cellEatCorpse','cellAttack','cellRepair','organismWander','emitTrail','reproduceIfRich','mutateProgram','huntAndThink','photosynthesis','avoidColor']
+const PRIM_DOC = {
+  cellMove: 'Move if motors/fins/jets exist. Costs energy proportional to thrust and mass.',
+  cellDigest: 'Convert stomach contents into energy over time if digesters present.',
+  cellDissolve: 'Lose a cell and convert to stomach/corpse mass.',
+  cellEatCorpse: 'Eat corpse pixels beneath your body if mouths present.',
+  cellAttack: 'Attack nearby organisms if attackers present.',
+  cellRepair: 'Use energy to repair health when repair cells present.',
+  organismWander: 'Random small motion (motors required to actually move).',
+  emitTrail: 'Emit colored trail pixels matching body.',
+  reproduceIfRich: 'Attempt reproduction when energy is above threshold.',
+  mutateProgram: 'Occasionally mutate program instructions (brain increases chance).',
+  huntAndThink: 'Smart movement toward food or targets using eyes/sensors/brains.',
+  photosynthesis: 'Photosynth cells convert ambient sunlight to energy.',
+  avoidColor: 'Bias movement away from organisms of a chosen color.'
+}
+const ARCHETYPES = {
+  plant:{ geneOverrides:{ wAgent:0,aggression:0,r:0.2,g:0.9,b:0.2,speed:0,perception:0.12,sizeFactor:0.18 }, cells:new Array(14).fill('photosynth') },
+  herb:{ geneOverrides:{ wAgent:0.25,aggression:0.08,r:0.35,g:0.85,b:0.4,speed:0.95,perception:0.68,sizeFactor:0.12 }, cells:['struct','struct','motor','mouth','digest','storage','eye','fin','harvester','battery'] },
+  carn:{ geneOverrides:{ wAgent:0.95,aggression:0.8,r:0.9,g:0.22,b:0.22,speed:1.28,perception:1.05,sizeFactor:0.28 }, cells:['struct','motor','attacker','attacker','armor','eye','brain','claw','jet'] },
+  scav:{ geneOverrides:{ wAgent:0.75,aggression:0.35,r:0.55,g:0.5,b:0.25,speed:1.05,perception:0.66,sizeFactor:0.14 }, cells:['struct','motor','mouth','filter','storage','eye','digest','battery'] }
+}
+
+function randomGenes(){
+  return { r:rnd(0.05,1), g:rnd(0.05,1), b:rnd(0.05,1), wAgent:rnd(0,1), aggression:rnd(0,1), speed:rnd(0.6,1.6), perception:rnd(0.3,1), stomachCap:rnd(8,48), digest:rnd(0.02,0.18), metabolism:rnd(0.6,1.6), sizeFactor:rnd(-0.2,0.6), colorAversionR:rnd(0,1), program:generateProgram() }
+}
+function generateProgram(){
+  const len = Math.max(2, Math.floor(2 + Math.random()*7))
+  const p = []
+  for(let i=0;i<len;i++) p.push(PRIMITIVES[Math.floor(Math.random()*PRIMITIVES.length)])
+  return p
+}
+function mutateProgram(prog,brainPower=0){
+  const p = prog.slice()
+  const replaceChance = 0.06 + 0.02 * brainPower
+  const insertChance = 0.5 + 0.2 * brainPower
+  if(Math.random() < 0.25 + 0.08*brainPower && p.length>1) p.splice(irnd(0,p.length-1),1)
+  if(Math.random() < insertChance && p.length < 40) p.splice(irnd(0,p.length),0,PRIMITIVES[Math.floor(Math.random()*PRIMITIVES.length)])
+  for(let i=0;i<p.length;i++) if(Math.random() < replaceChance) p[i] = PRIMITIVES[Math.floor(Math.random()*PRIMITIVES.length)]
+  return p
+}
+function defaultCellProps(type){
+  if(type==='fin' || type==='jet') return { thrustMult:1 + (CELL_STATS[type]?.thrustBonus||0)*0.6 + rnd(-0.12,0.12) }
+  if(type==='eye' || type==='sensor' || type==='radar') return { perceptionMult:1 + (CELL_STATS[type]?.sense||0)*0.6 + rnd(-0.18,0.18) }
+  if(type==='brain') return { thinkingBoost:1 + (CELL_STATS[type]?.programBonus||0)*0.9 + rnd(-0.12,0.12) }
+  if(type==='battery') return { passiveEnergy:(CELL_STATS[type]?.passiveEnergy||0) + rnd(-0.01,0.01) }
+  return { tintNoise:rnd(-0.12,0.12) }
+}
+function buildOffsetsFromCellTypes(cellTypes,parentGenes){
+  const n = cellTypes.length
+  const radius = Math.max(1, Math.round(Math.sqrt(n) + 0.5))
+  const offsets = []
+  for(let y=-radius;y<=radius;y++) for(let x=-radius;x<=radius;x++) if(x*x + y*y <= radius*radius) offsets.push({x,y})
+  while(offsets.length > cellTypes.length) offsets.splice(irnd(0,offsets.length-1),1)
+  while(offsets.length < cellTypes.length) offsets.push(offsets[Math.floor(Math.random()*offsets.length)])
+  for(let i=offsets.length-1;i>0;i--){ const j = Math.floor(Math.random() * (i+1)); const t = offsets[i]; offsets[i] = offsets[j]; offsets[j] = t }
+  const paired = []
+  const used = new Set()
+  for(let i=0;i<cellTypes.length;i++){
+    let off = offsets[i]
+    const key = off.x + ',' + off.y
+    if(used.has(key)){
+      for(let dx=-radius; dx<=radius; dx++){
+        for(let dy=-radius; dy<=radius; dy++){
+          const k = dx+','+dy
+          if(!used.has(k)){ off = {x:dx,y:dy}; used.add(k); dx = radius+1; break }
+        }
+      }
+    } else used.add(key)
+    const t = cellTypes[i]
+    paired.push({ type:t, xOffset:off.x, yOffset:off.y, props: defaultCellProps(t,parentGenes) })
+  }
+  return ensureConnected(paired)
+}
+function ensureConnected(cellList){
+  if(cellList.length<=1) return cellList
+  const key = (x,y) => x+','+y
+  const map = new Map()
+  for(let i=0;i<cellList.length;i++){ const c = cellList[i]; const k = key(c.xOffset,c.yOffset); (map.get(k)?.push(i)) || map.set(k,[i]) }
+  const startKey = key(cellList[0].xOffset, cellList[0].yOffset)
+  const q = [startKey]
+  const seen = new Set([startKey])
+  while(q.length){
+    const k = q.shift()
+    const aa = k.split(',').map(Number)
+    const x = aa[0], y = aa[1]
+    const neigh = [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]
+    for(const n of neigh){
+      const nk = n[0]+','+n[1]
+      if(map.has(nk) && !seen.has(nk)){ seen.add(nk); q.push(nk) }
+    }
+  }
+  const kept = []
+  for(const c of cellList) if(seen.has(key(c.xOffset,c.yOffset))) kept.push(c)
+  return kept
+}
+function trimDisconnected(agent){
+  const before = agent.cellList.length
+  agent.cellList = ensureConnected(agent.cellList)
+  const lost = before - agent.cellList.length
+  if(lost>0){
+    for(let p=0;p<lost;p++){
+      const i = idx(wrapX(Math.round(agent.x)), wrapY(Math.round(agent.y)))
+      corpseMass[i] = (corpseMass[i]||0) + 0.6
+    }
+  }
+}
+function computeDerived(agent){
+  let mass=0, armor=0, attack=0, digestBonus=0, stomachBonus=0, thrustBonus=0, repairBonus=0, corpseBiteBonus=0, passiveEnergy=0, stealth=0, venom=0
+  let motors=0,mouths=0,attackers=0,digesters=0,repairs=0,photos=0,eyes=0,brains=0,fins=0,jets=0
+  for(const c of agent.cellList){
+    const s = CELL_STATS[c.type] || {}
+    const p = c.props || {}
+    mass += s.mass || 1
+    armor += s.armor || 0
+    attack += s.attack || 0
+    digestBonus += s.digestBonus || 0
+    stomachBonus += s.stomachBonus || 0
+    thrustBonus += (s.thrustBonus || 0) * (p.thrustMult || 1)
+    repairBonus += s.repairBonus || 0
+    corpseBiteBonus += s.corpseBiteBonus || 0
+    passiveEnergy += (s.passiveEnergy || 0) + (p.passiveEnergy || 0)
+    stealth += s.stealth || 0
+    venom += s.venom || 0
+    if(c.type==='motor') motors++
+    if(c.type==='mouth') mouths++
+    if(c.type==='attacker') attackers++
+    if(c.type==='digest') digesters++
+    if(c.type==='repair') repairs++
+    if(c.type==='photosynth') photos++
+    if(c.type==='eye' || c.type==='sensor' || c.type==='radar') eyes++
+    if(c.type==='brain') brains++
+    if(c.type==='fin') fins++
+    if(c.type==='jet') jets++
+  }
+  const brainPower = brains + (agent.genes?.program?.length || 1) * 0.04
+  const perceptionBonus = 1 + (eyes * 0.35)
+  agent._derived = { mass, armor, attack, digestBonus, stomachBonus, thrustBonus, repairBonus, corpseBiteBonus, passiveEnergy, stealth, venom, motors, mouths, attackers, digesters, repairs, photos, eyes, brains, fins, jets, brainPower, perceptionBonus }
+  const base = agent.lifespan || (220 * (0.8 + Math.random()*1.6))
+  agent.lifespan = Math.max(12, Math.round(base * (1 + agent._derived.mass * 0.06)))
+}
+
+function spawnAgent(x,y,genes,energy,archetype){
+  if(agents.length >= CONFIG.MAX_AGENTS) return
+  let g = genes || randomGenes()
+  let cellTypes = []
+  if(archetype && ARCHETYPES[archetype]){
+    const a = ARCHETYPES[archetype]
+    g = Object.assign({}, g, a.geneOverrides, { program: (a.program || g.program).slice() })
+    cellTypes = (a.cells || []).slice()
+    if(archetype === 'plant' && cellTypes.length < 6) for(let i=0;i<6;i++) cellTypes.push('photosynth')
+  } else {
+    const sizeLogical = Math.max(2, Math.round(4 * (1 + (g.sizeFactor||0))))
+    const count = Math.max(6, Math.round(sizeLogical * sizeLogical * 2.0))
+    for(let i=0;i<count;i++) cellTypes.push(CELL_TYPES[Math.floor(Math.random()*CELL_TYPES.length)])
+  }
+  const cellList = buildOffsetsFromCellTypes(cellTypes, g)
+  const sizeLogical = Math.max(1, Math.round(4 * (1 + (g.sizeFactor||0))))
+  const a = { x, y, vx:0, vy:0, genes:g, stomach:0, energy: energy === undefined ? CONFIG.AGENT_BASE_ENERGY + rnd(-8,8) : energy, age:0, health: Math.max(8,20 + Math.round(sizeLogical*2)), lifespan: (220 * (0.8 + Math.random()*1.6)), sizeLogical, cellList, program:(g.program && g.program.slice) ? g.program.slice() : generateProgram(), _emitTrail:false }
+  computeDerived(a)
+  agents.push(a)
+}
+
+function spawnCorpseFromAgent(agent){
+  const rr = Math.round(255 * clamp(agent.genes.r,0,1))
+  const gg = Math.round(255 * clamp(agent.genes.g,0,1))
+  const bb = Math.round(255 * clamp(agent.genes.b,0,1))
+  for(const c of agent.cellList){
+    const px = wrapX(Math.round(agent.x) + c.xOffset)
+    const py = wrapY(Math.round(agent.y) + c.yOffset)
+    const i = idx(px,py)
+    const add = (CELL_STATS[c.type]?.foodValue || ((CELL_STATS[c.type]?.mass||1) * 0.8)) * (0.9 + Math.random()*0.4)
+    const prev = corpseMass[i] || 0
+    const tot = prev + add
+    if(tot > 0){
+      corpseR[i] = Math.round((corpseR[i]*prev + rr*add)/tot)
+      corpseG[i] = Math.round((corpseG[i]*prev + gg*add)/tot)
+      corpseB[i] = Math.round((corpseB[i]*prev + bb*add)/tot)
+    } else { corpseR[i]=rr; corpseG[i]=gg; corpseB[i]=bb }
+    corpseMass[i] = tot
+  }
+}
+
+function sampleNeighborhood(agent,radius){
+  const gx = Math.round(agent.x)
+  const gy = Math.round(agent.y)
+  let bestCorp = null, bestCD = 1e9, bestAgent = null, bestAD = 1e9
+  const samples = Math.min(360, Math.max(40, radius*radius|0))
+  for(let s=0;s<samples;s++){
+    const sx = wrapX(gx + irnd(-radius,radius))
+    const sy = wrapY(gy + irnd(-radius,radius))
+    const d = Math.hypot(sx-agent.x, sy-agent.y)
+    if(d>radius) continue
+    const i = idx(sx,sy)
+    const c = corpseMass[i]
+    if(c>0 && d<bestCD){ bestCD=d; bestCorp={x:sx,y:sy,c} }
+  }
+  for(let i=0,limit=Math.min(260,agents.length); i<limit; i++){
+    const a = agents[(Math.floor(Math.random()*agents.length))]
+    if(!a || a===agent) continue
+    const d = Math.hypot(a.x-agent.x, a.y-agent.y)
+    if(d<radius && d<bestAD){ bestAD=d; bestAgent=a }
+  }
+  return { nearestCorpse:bestCorp, nearestAgent:bestAgent, cd:bestCD, ad:bestAD }
+}
+function countType(agent,type){ let c=0; for(const cell of agent.cellList) if(cell.type===type) c++; return c }
+
+const PRIM_IMPL = {
+  cellMove(a,dt){
+    const d = a._derived
+    if(!d) return
+    if(d.motors<=0 && d.fins<=0 && d.jets<=0) return
+    const motorCount = d.motors
+    const baseThrust = (1.2 * Math.max(1,motorCount)) * (1 + d.thrustBonus*0.8)
+    a.vx += (rnd(-0.6,0.6) * 0.06 * dt * a.genes.speed)
+    a.vy += (rnd(-0.6,0.6) * 0.06 * dt * a.genes.speed)
+    const moveCost = CONFIG.MOTION_MOVE_ENERGY * baseThrust * (1 + d.mass*0.18) * dt
+    a.energy -= moveCost
+    a.vx *= (1 - 0.06 * dt)
+    a.vy *= (1 - 0.06 * dt)
+  },
+  photosynthesis(a,dt){
+    const d = a._derived
+    if(!d||d.photos===0) return
+    const gain = (0.02 + 0.04 * d.photos) * (0.4 + 0.6 * (1 - a.genes.metabolism)) * dt
+    a.energy += gain
+  },
+  cellDigest(a,dt){
+    const d = a._derived
+    if(d.digesters===0) return
+    const amount = Math.min(a.stomach, (a.genes.digest*(1+d.digestBonus)) * 10 * dt)
+    a.stomach -= amount
+    a.energy += amount
+  },
+  cellEatCorpse(a,dt){
+    const d = a._derived
+    if(d.mouths===0) return
+    a.energy -= 0.5 * dt
+    const i = idx(wrapX(Math.round(a.x)), wrapY(Math.round(a.y)))
+    if(corpseMass[i] > 0.05){
+      const bite = Math.min(12 * (1 + d.corpseBiteBonus) * (d.mouths||1), corpseMass[i])
+      corpseMass[i] -= bite
+      a.stomach = clamp(a.stomach + bite, 0, a.genes.stomachCap)
+      a.energy += bite * 0.28
+    }
+  },
+  cellAttack(a,dt){
+    const d = a._derived
+    if(d.attackers===0) return
+    const cost = 6 * (d.attackers/2) * dt
+    if(a.energy < cost) return
+    a.energy -= cost
+    const perc = clamp(Math.round(14 + 26*a.genes.perception + 8*(d.eyes||0)), 2, 220)
+    const s = sampleNeighborhood(a,perc)
+    if(!s.nearestAgent) return
+    const t = s.nearestAgent
+    const baseDmg = Math.max(1, Math.round(3 + d.attack * (0.8 + a.genes.aggression*1.2)))
+    const targetArmor = (t._derived?.armor||0) + countType(t,'armor')*0.4 + countType(t,'shield')*0.8
+    const final = Math.max(0, Math.round(baseDmg - targetArmor))
+    t.health -= final
+    if(final>0){
+      a.stomach = clamp(a.stomach + final*0.5, 0, a.genes.stomachCap)
+      if(t.health <= 0){ spawnCorpseFromAgent(t); t.dead = true }
+    }
+  },
+  cellRepair(a,dt){
+    const d = a._derived
+    if(d.repairs===0) return
+    const tot = 3 * d.repairs * dt
+    if(a.energy < tot) return
+    a.energy -= tot
+    a.health = Math.min(a.health + 6 * (1 + d.repairBonus) * dt, 1200)
+  },
+  organismWander(a,dt){
+    const d = a._derived
+    if(!d) return
+    if(d.motors<=0 && d.fins<=0 && d.jets<=0) return
+    a.vx += rnd(-1,1) * 0.12 * dt
+    a.vy += rnd(-1,1) * 0.12 * dt
+  },
+  emitTrail(a,dt){
+    a._emitTrail = true
+  },
+  reproduceIfRich(a,dt){
+    if(Math.random() < 0.006 * dt) reproduce(a)
+  },
+  mutateProgram(a,dt){
+    if(Math.random() < 0.002 * dt){ a.program = mutateProgram(a.program||[], a._derived?.brains||0); a.genes.program = a.program.slice() }
+  },
+  huntAndThink(a,dt){
+    const d = a._derived
+    if(!d) return
+    if(d.motors<=0 && d.fins<=0 && d.jets<=0) return
+    const percept = Math.max(6, Math.round(20 * (a.genes.perception * (d.perceptionBonus||1))))
+    const s = sampleNeighborhood(a,percept)
+    if(s.nearestCorpse && (a.energy < 0.7 * 110 || Math.random() < 0.72)){
+      const tx = s.nearestCorpse.x + 0.5
+      const ty = s.nearestCorpse.y + 0.5
+      const dx = wrapFloat(tx - a.x, CONFIG.GRID_W)
+      const dy = wrapFloat(ty - a.y, CONFIG.GRID_H)
+      const dist = Math.hypot(dx,dy) + 0.0001
+      const desire = (1 + (a.genes.wAgent*0.4)) * (1 + a._derived.brainPower*0.12)
+      a.vx += (dx/dist) * 0.14 * desire * dt * a.genes.speed
+      a.vy += (dy/dist) * 0.14 * desire * dt * a.genes.speed
+      a._emitTrail = true
+    }
+    if(s.nearestAgent){
+      const t = s.nearestAgent
+      if(t===a) return
+      if((t.genes?.r||0) > 0.72 && a.genes.colorAversionR > 0.4){
+        const dx = wrapFloat(a.x - t.x, CONFIG.GRID_W)
+        const dy = wrapFloat(a.y - t.y, CONFIG.GRID_H)
+        const dist = Math.hypot(dx,dy) + 0.0001
+        a.vx += (dx/dist) * 0.24 * (1 + a._derived.brainPower*0.12) * dt * a.genes.speed
+        a.vy += (dy/dist) * 0.24 * (1 + a._derived.brainPower*0.12) * dt * a.genes.speed
+      } else if((a.genes.wAgent > 0.45 && a.genes.aggression > 0.38) && (t._derived.mass < a._derived.mass * (1.05 + a.genes.aggression*0.6))){
+        const dx = wrapFloat(t.x - a.x, CONFIG.GRID_W)
+        const dy = wrapFloat(t.y - a.y, CONFIG.GRID_H)
+        const dist = Math.hypot(dx,dy) + 0.0001
+        const chase = (0.2 + 0.06*a.genes.aggression) * (1 + a._derived.brainPower*0.18)
+        a.vx += (dx/dist) * chase * dt * a.genes.speed
+        a.vy += (dy/dist) * chase * dt * a.genes.speed
+        a._emitTrail = true
+      } else {
+        const colorSim = 1 - Math.hypot(a.genes.r - t.genes.r, a.genes.g - t.genes.g, a.genes.b - t.genes.b) / 1.732
+        if(colorSim > 0.72 && Math.random() < 0.16){
+          const dx = wrapFloat(t.x - a.x, CONFIG.GRID_W)
+          const dy = wrapFloat(t.y - a.y, CONFIG.GRID_H)
+          const dist = Math.hypot(dx,dy) + 0.0001
+          a.vx += (dx/dist) * 0.08 * dt * a.genes.speed * (0.8 + a._derived.brainPower*0.11)
+          a.vy += (dy/dist) * 0.08 * dt * a.genes.speed * (0.8 + a._derived.brainPower*0.11)
+        }
+      }
+    }
+  },
+  avoidColor(a,dt){
+    const d = a._derived
+    if(!d) return
+    const nearby = sampleNeighborhood(a, Math.max(6, Math.round(12 * a.genes.perception)))
+    if(nearby.nearestAgent){
+      const t = nearby.nearestAgent
+      if((t.genes?.r||0) > 0.7 && a.genes.colorAversionR > 0.5){
+        const dx = wrapFloat(a.x - t.x, CONFIG.GRID_W)
+        const dy = wrapFloat(a.y - t.y, CONFIG.GRID_H)
+        const dist = Math.hypot(dx,dy) + 0.0001
+        a.vx += (dx/dist) * 0.16 * dt * a.genes.speed
+        a.vy += (dy/dist) * 0.16 * dt * a.genes.speed
+      }
+    }
+  }
+}
+
+function buildOccupancy(){
+  const occ = new Uint16Array(CONFIG.GRID_W * CONFIG.GRID_H)
+  for(const a of agents){
+    for(const c of a.cellList){
+      const px = wrapX(Math.round(a.x + c.xOffset))
+      const py = wrapY(Math.round(a.y + c.yOffset))
+      occ[idx(px,py)]++
+    }
+  }
+  return occ
+}
+function integrateAgent(a,dt,occ){
+  if(a.cellList.length <= 0) return
+  if(true) trimDisconnected(a)
+  computeDerived(a)
+  const d = a._derived
+  const maxv = 2.4 * a.genes.speed * (1 + (d.motors>0 ? 0.3 : -0.2))
+  a.vx = clamp(a.vx, -maxv, maxv)
+  a.vy = clamp(a.vy, -maxv, maxv)
+  const nx = wrapFloat(a.x + a.vx * dt, CONFIG.GRID_W)
+  const ny = wrapFloat(a.y + a.vy * dt, CONFIG.GRID_H)
+  for(const c of a.cellList){
+    const curx = wrapX(Math.round(a.x + c.xOffset))
+    const cury = wrapY(Math.round(a.y + c.yOffset))
+    occ[idx(curx,cury)] = Math.max(0, occ[idx(curx,cury)] - 1)
+  }
+  function collidesAt(cx,cy){
+    for(const c of a.cellList){
+      const px = wrapX(Math.round(cx + c.xOffset))
+      const py = wrapY(Math.round(cy + c.yOffset))
+      if(occ[idx(px,py)] > 0) return true
+    }
+    return false
+  }
+  if(!collidesAt(nx,ny)){ a.x = nx; a.y = ny }
+  else {
+    if(!collidesAt(nx,a.y)){ a.x = nx; a.vy *= 0.2 }
+    else if(!collidesAt(a.x,ny)){ a.y = ny; a.vx *= 0.2 }
+    else { a.vx *= 0.07; a.vy *= 0.07 }
+  }
+  for(const c of a.cellList){
+    const px = wrapX(Math.round(a.x + c.xOffset))
+    const py = wrapY(Math.round(a.y + c.yOffset))
+    occ[idx(px,py)]++
+  }
+}
+
+function reproduce(parent){
+  if(agents.length >= CONFIG.MAX_AGENTS) return
+  const p = parent
+  const childGenes = JSON.parse(JSON.stringify(p.genes))
+  const brainBoost = (p._derived?.brains || 0)
+  for(const k in childGenes){
+    if(['r','g','b','aggression','wAgent','speed','perception','sizeFactor','colorAversionR'].includes(k)) childGenes[k] = clamp(childGenes[k] + gauss(0, CONFIG.AGENT_MUT_STD * 0.8) * (1 + brainBoost*0.15), 0, 1)
+    else if(k === 'stomachCap') childGenes[k] = Math.max(3, childGenes[k] + gauss(0, CONFIG.AGENT_MUT_STD * 8))
+    else if(k === 'digest' || k === 'metabolism') childGenes[k] = clamp(childGenes[k] + gauss(0, CONFIG.AGENT_MUT_STD * 0.5), 0.01, 3)
+    else if(k === 'program') childGenes.program = mutateProgram(childGenes.program || [], brainBoost)
+  }
+  const parentCellList = p.cellList.map(c=>({ type:c.type, xOffset:c.xOffset, yOffset:c.yOffset, props: JSON.parse(JSON.stringify(c.props||{})) }))
+  const childCellList = mutateCells(parentCellList, brainBoost)
+  const cost = Math.max(1, Math.round(childCellList.length))
+  if(p.energy < cost + 1) return
+  p.energy -= cost
+  const childEnergy = cost
+  const cx = wrapFloat(p.x + rnd(-2,2), CONFIG.GRID_W)
+  const cy = wrapFloat(p.y + rnd(-2,2), CONFIG.GRID_H)
+  spawnAgent(cx, cy, childGenes, childEnergy)
+  const childAgent = agents[agents.length-1]
+  if(childAgent){ childAgent.cellList = childCellList; computeDerived(childAgent) }
+}
+function mutateCells(cellList,brainBoost=0){
+  const c = cellList.map(x => ({ type:x.type, xOffset:x.xOffset, yOffset:x.yOffset, props: JSON.parse(JSON.stringify(x.props||{})) }))
+  for(let i=0;i<c.length;i++){
+    if(Math.random() < 0.07 + 0.02*brainBoost) c[i].type = CELL_TYPES[Math.floor(Math.random()*CELL_TYPES.length)]
+    if(c[i].props){
+      for(const pk in c[i].props) if(typeof c[i].props[pk] === 'number' && Math.random() < 0.18 + 0.05*brainBoost) c[i].props[pk] = Math.max(0, c[i].props[pk] + gauss(0, CONFIG.AGENT_MUT_STD * 0.9))
+    }
+    if(Math.random() < 0.04){ c[i].props = c[i].props || {}; c[i].props.mutateExtra = (c[i].props.mutateExtra || 0) + gauss(0,0.12) }
+  }
+  if(Math.random() < 0.16 + 0.03*brainBoost && c.length < 110) c.splice(irnd(0,c.length),0, { type:CELL_TYPES[Math.floor(Math.random()*CELL_TYPES.length)], xOffset:0, yOffset:0, props:{} } )
+  if(Math.random() < 0.06 && c.length>4) c.splice(irnd(0,c.length-1),1)
+  return ensureConnected(c)
+}
+
+let last = performance.now()
+let paused = false
+function stepOnce(dt){
+  const f = clamp(CONFIG.TRAIL_FADE,0,0.999)
+  const td = trailCtx.getImageData(0,0,trailCanvas.width,trailCanvas.height)
+  const buf = td.data
+  for(let p=0;p<buf.length;p+=4){
+    buf[p] = buf[p] * f | 0
+    buf[p+1] = buf[p+1] * f | 0
+    buf[p+2] = buf[p+2] * f | 0
+    buf[p+3] = buf[p+3] * f | 0
+  }
+  trailCtx.putImageData(td,0,0)
+  for(let i=0;i<corpseMass.length;i++) if(corpseMass[i] > 0) corpseMass[i] = Math.max(0, corpseMass[i] - 0.004 * dt)
+  const occ = buildOccupancy()
+  for(let i=agents.length-1;i>=0;i--){
+    const a = agents[i]
+    a.age += dt
+    a.energy -= CONFIG.AGENT_METABOLISM * a.genes.metabolism * dt
+    a.energy += (a._derived?.passiveEnergy || 0) * dt
+    if(Array.isArray(a.program)) for(const instr of a.program){ const fn = PRIM_IMPL[instr]; if(fn) try{ fn(a,dt) }catch(e){} }
+    PRIM_IMPL.cellDigest(a,dt)
+    PRIM_IMPL.cellEatCorpse(a,dt)
+    integrateAgent(a, dt, occ)
+    if(a._emitTrail || Math.random() < 0.006){
+      trailCtx.globalCompositeOperation = 'lighter'
+      const alpha = clamp(CONFIG.TRAIL_ALPHA,0,255)|0
+      for(const cell of a.cellList){
+        const px = wrapX(Math.round(a.x + cell.xOffset))
+        const py = wrapY(Math.round(a.y + cell.yOffset))
+        let col
+        if(cell.type === 'photosynth') col = TYPE_COLOR['photosynth']
+        else {
+          const tint = (cell.props && cell.props.tintNoise) ? cell.props.tintNoise : 0
+          const rr = Math.round(255 * clamp(a.genes.r + tint,0,1))
+          const gg = Math.round(255 * clamp(a.genes.g + tint,0,1))
+          const bb = Math.round(255 * clamp(a.genes.b + tint,0,1))
+          col = `rgba(${rr},${gg},${bb},${alpha/255})`
+        }
+        trailCtx.fillStyle = col
+        trailCtx.fillRect(px,py,1,1)
+      }
+      a._emitTrail = false
+    }
+    if(a.health <= 0 || a.energy <= 0 || a.age > a.lifespan){ spawnCorpseFromAgent(a); a.dead = true }
+  }
+  for(let i=agents.length-1;i>=0;i--) if(agents[i].dead) agents.splice(i,1)
+}
+function step(now){
+  const steps = Math.max(1, Math.round(CONFIG.TICK_SPEED))
+  for(let s=0;s<steps;s++) stepOnce(1.0)
+}
+
+function render(){
+  lctx.clearRect(0,0,L.width,L.height)
+  lctx.drawImage(trailCanvas,0,0)
+  for(let y=0;y<CONFIG.GRID_H;y++){
+    for(let x=0;x<CONFIG.GRID_W;x++){
+      const i = idx(x,y)
+      const m = corpseMass[i]
+      if(m > 0.005){
+        const t = clamp(m / 28,0,1)
+        const r = corpseR[i] || 120
+        const g = corpseG[i] || 80
+        const b = corpseB[i] || 40
+        lctx.fillStyle = `rgba(${r|0},${g|0},${b|0},${0.22 + 0.6 * t})`
+        lctx.fillRect(x,y,1,1)
+      }
+    }
+  }
+  for(const a of agents){
+    const baseR = clamp(a.genes.r + 0.02*(Math.random()-0.5),0,1)
+    const baseG = clamp(a.genes.g + 0.02*(Math.random()-0.5),0,1)
+    const baseB = clamp(a.genes.b + 0.02*(Math.random()-0.5),0,1)
+    for(const cell of a.cellList){
+      const px = wrapX(Math.round(a.x + cell.xOffset))
+      const py = wrapY(Math.round(a.y + cell.yOffset))
+      let col
+      if(cell.type === 'photosynth') col = TYPE_COLOR['photosynth']
+      else {
+        const tint = (cell.props && cell.props.tintNoise) ? cell.props.tintNoise : 0
+        const rr = Math.round(255 * clamp(baseR + tint,0,1))
+        const gg = Math.round(255 * clamp(baseG + tint,0,1))
+        const bb = Math.round(255 * clamp(baseB + tint,0,1))
+        col = `rgb(${rr},${gg},${bb})`
+      }
+      lctx.fillStyle = col
+      lctx.fillRect(px,py,1,1)
+    }
+  }
+  screenCtx.clearRect(0,0,screen.width,screen.height)
+  const scale = Math.max(1, Math.floor(Math.min(screen.width/CONFIG.GRID_W, screen.height/CONFIG.GRID_H)))
+  const destW = scale * CONFIG.GRID_W
+  const destH = scale * CONFIG.GRID_H
+  const offX = Math.floor((screen.width - destW)/2)
+  const offY = Math.floor((screen.height - destH)/2)
+  screenCtx.imageSmoothingEnabled = false
+  screenCtx.drawImage(L, 0,0, CONFIG.GRID_W, CONFIG.GRID_H, offX, offY, destW, destH)
+}
+
+function loop(t){ step(t); render(); requestAnimationFrame(loop) }
+requestAnimationFrame(loop)
+
+function spawnTinyAt(gx,gy){
+  const genes = randomGenes()
+  genes.r = clamp(0.2 + Math.random()*0.6,0,1); genes.g = clamp(0.2 + Math.random()*0.6,0,1); genes.b = clamp(0.2 + Math.random()*0.6,0,1)
+  const TINY_TEMPLATE = ['struct','motor','mouth','eye']
+  const offs = buildOffsetsFromCellTypes(TINY_TEMPLATE)
+  const cellList = offs.map(c => ({ type:c.type||TINY_TEMPLATE[0], xOffset:c.xOffset, yOffset:c.yOffset, props: defaultCellProps(c.type||TINY_TEMPLATE[0]) }))
+  const energy = Math.max(2, Math.round(cellList.length))
+  spawnAgent(gx+0.0, gy+0.0, genes, energy)
+  const a = agents[agents.length-1]
+  if(a){ a.cellList = cellList; computeDerived(a) }
+}
+function seedTinySwarm(count=20){ for(let i=0;i<count;i++){ const gx = irnd(0, CONFIG.GRID_W-1); const gy = irnd(0, CONFIG.GRID_H-1); spawnTinyAt(gx,gy) } }
+
+function seed(){
+  initBuffers()
+  agents.length = 0
+  for(let i=0;i<CONFIG.INITIAL_AGENTS;i++){
+    if(i < Math.floor(CONFIG.INITIAL_AGENTS*0.25)) spawnAgent(rnd(0,CONFIG.GRID_W), rnd(0,CONFIG.GRID_H), null, undefined, 'plant')
+    else if(i < Math.floor(CONFIG.INITIAL_AGENTS*0.5)) spawnAgent(rnd(0,CONFIG.GRID_W), rnd(0,CONFIG.GRID_H), null, undefined, 'herb')
+    else if(i < Math.floor(CONFIG.INITIAL_AGENTS*0.75)) spawnAgent(rnd(0,CONFIG.GRID_W), rnd(0,CONFIG.GRID_H), null, undefined, 'carn')
+    else spawnAgent(rnd(0,CONFIG.GRID_W), rnd(0,CONFIG.GRID_H), null, undefined, 'scav')
+  }
+  trailCtx.clearRect(0,0,trailCanvas.width,trailCanvas.height)
+}
+seed()
+
+const builder = document.getElementById('builder')
+const pixelCanvas = document.getElementById('pixelCanvas')
+const pixelCtx = pixelCanvas.getContext('2d')
+const cellTypeSelect = document.getElementById('cellType')
+const builderR = document.getElementById('builderR')
+const builderG = document.getElementById('builderG')
+const builderB = document.getElementById('builderB')
+const builderProg = document.getElementById('builderProg')
+const gridWInput = document.getElementById('gridW')
+const gridHInput = document.getElementById('gridH')
+const coordPreview = document.getElementById('coordPreview')
+const cellsListBox = document.getElementById('cellsList')
+const builderCount = document.getElementById('builderCount')
+const builderJSON = document.getElementById('builderJSON')
+const exportBtn = document.getElementById('exportBtn')
+const importBtn = document.getElementById('importBtn')
+const closeBuilder = document.getElementById('closeBuilder')
+const placeOnMapBtn = document.getElementById('placeOnMap')
+const restartWithBtn = document.getElementById('restartWith')
+const paintMode = document.getElementById('paintMode')
+const presetPlant = document.getElementById('presetPlant')
+const presetHerb = document.getElementById('presetHerb')
+const presetCarn = document.getElementById('presetCarn')
+const presetScav = document.getElementById('presetScav')
+const primsDoc = document.getElementById('primsDoc')
+
+for(const t of CELL_TYPES){
+  const o = document.createElement('option')
+  o.value = t
+  o.textContent = t
+  cellTypeSelect.appendChild(o)
+}
+
+function renderPrims(){
+  primsDoc.innerHTML = ''
+  for(const k of Object.keys(PRIM_DOC)){
+    const d = document.createElement('div')
+    d.style.marginBottom = '6px'
+    d.innerHTML = '<strong>' + k + '</strong>: ' + PRIM_DOC[k]
+    primsDoc.appendChild(d)
+  }
+}
+renderPrims()
+
+let paintGridW = 11
+let paintGridH = 11
+let pixelData = {}
+function initPixelEditor(w,h){
+  paintGridW = Math.max(3, Math.min(32, Math.floor(Number(w) || 11)))
+  paintGridH = Math.max(3, Math.min(32, Math.floor(Number(h) || 11)))
+  pixelCanvas.width = paintGridW
+  pixelCanvas.height = paintGridH
+  pixelCanvas.style.width = (paintGridW * 30) + 'px'
+  pixelCanvas.style.height = (paintGridH * 30) + 'px'
+  pixelData = {}
+  drawPixelGrid()
+  updateCellsList()
+}
+function drawPixelGrid(){
+  pixelCtx.clearRect(0,0,pixelCanvas.width,pixelCanvas.height)
+  for(let y=0;y<pixelCanvas.height;y++){
+    for(let x=0;x<pixelCanvas.width;x++){
+      const k = x+','+y
+      if(pixelData[k]){
+        const c = pixelData[k]
+        if(c.type === 'photosynth') pixelCtx.fillStyle = TYPE_COLOR['photosynth']
+        else {
+          const rr = Math.round(255 * clamp(c.color.r,0,1))
+          const gg = Math.round(255 * clamp(c.color.g,0,1))
+          const bb = Math.round(255 * clamp(c.color.b,0,1))
+          pixelCtx.fillStyle = `rgb(${rr},${gg},${bb})`
+        }
+      } else pixelCtx.fillStyle = '#00000000'
+      pixelCtx.fillRect(x,y,1,1)
+      pixelCtx.strokeStyle = 'rgba(60,60,70,0.08)'
+      pixelCtx.strokeRect(x+0.005,y+0.005,0.99,0.99)
+    }
+  }
+}
+initPixelEditor(11,11)
+
+pixelCanvas.addEventListener('mousemove',(ev)=>{
+  const rect = pixelCanvas.getBoundingClientRect()
+  const sx = ev.clientX - rect.left
+  const sy = ev.clientY - rect.top
+  const gx = Math.floor(sx * pixelCanvas.width / rect.width)
+  const gy = Math.floor(sy * pixelCanvas.height / rect.height)
+  coordPreview.textContent = gx + ',' + gy
+})
+pixelCanvas.addEventListener('contextmenu',(e)=>{ e.preventDefault(); return false })
+pixelCanvas.addEventListener('click',(ev)=>{
+  const rect = pixelCanvas.getBoundingClientRect()
+  const sx = ev.clientX - rect.left
+  const sy = ev.clientY - rect.top
+  const gx = Math.floor(sx * pixelCanvas.width / rect.width)
+  const gy = Math.floor(sy * pixelCanvas.height / rect.height)
+  const mode = paintMode.value
+  const key = gx+','+gy
+  if(mode === 'erase'){ delete pixelData[key] }
+  else {
+    const type = cellTypeSelect.value || CELL_TYPES[0]
+    const r = clamp(parseFloat(builderR.value) || 0.6, 0, 1)
+    const g = clamp(parseFloat(builderG.value) || 0.6, 0, 1)
+    const b = clamp(parseFloat(builderB.value) || 0.4, 0, 1)
+    pixelData[key] = { type, color:{r,g,b}, props: defaultCellProps(type) }
+  }
+  drawPixelGrid()
+  updateCellsList()
+})
+
+function getCellListFromPixelData(){
+  const list = []
+  const used = new Set()
+  const offsetX = Math.floor(pixelCanvas.width/2)
+  const offsetY = Math.floor(pixelCanvas.height/2)
+  for(const k in pixelData){
+    const parts = k.split(',')
+    const x = parseInt(parts[0],10)
+    const y = parseInt(parts[1],10)
+    const ox = x - offsetX
+    const oy = y - offsetY
+    const key = ox+','+oy
+    if(used.has(key)) continue
+    used.add(key)
+    const pd = pixelData[k]
+    list.push({ type: pd.type, xOffset: ox, yOffset: oy, props: JSON.parse(JSON.stringify(pd.props||{})) })
+  }
+  return ensureConnected(list)
+}
+function updateCellsList(){
+  const list = getCellListFromPixelData()
+  cellsListBox.value = list.map(c => c.type + ' (' + c.xOffset + ',' + c.yOffset + ')').join('\n')
+}
+
+function buildOrganismFromEditor(){
+  const list = getCellListFromPixelData()
+  const genes = randomGenes()
+  genes.r = clamp(parseFloat(builderR.value) || genes.r, 0, 1)
+  genes.g = clamp(parseFloat(builderG.value) || genes.g, 0, 1)
+  genes.b = clamp(parseFloat(builderB.value) || genes.b, 0, 1)
+  genes.program = builderProg.value.trim() ? builderProg.value.split(',').map(s=>s.trim()).filter(Boolean) : ['huntAndThink','cellMove']
+  return { genes, cellList: list, program: genes.program }
+}
+
+function restartWithOrganism(obj){
+  initBuffers()
+  agents.length = 0
+  const count = Math.max(1, Math.round(Number(builderCount.value) || 28))
+  for(let i=0;i<count;i++){
+    const gx = rnd(0, CONFIG.GRID_W)
+    const gy = rnd(0, CONFIG.GRID_H)
+    spawnAgent(gx, gy, JSON.parse(JSON.stringify(obj.genes)), undefined)
+    const a = agents[agents.length-1]
+    if(a){ a.cellList = obj.cellList.map(c=>({ type:c.type, xOffset:c.xOffset, yOffset:c.yOffset, props: JSON.parse(JSON.stringify(c.props||{})) })); a.program = (obj.program||[]).slice(); computeDerived(a) }
+  }
+  trailCtx.clearRect(0,0,trailCanvas.width,trailCanvas.height)
+  toggleBuilder(false)
+}
+
+function exportOrganism(obj){
+  const dump = { genes: obj.genes, cellList: obj.cellList.map(c=>({ type:c.type, xOffset:c.xOffset, yOffset:c.yOffset, props:c.props||{} })), program: obj.program||[] }
+  const s = JSON.stringify(dump, null, 2)
+  builderJSON.value = s
+  try{ navigator.clipboard?.writeText(s).catch(()=>{}) }catch(e){}
+  alert('JSON exported')
+}
+function importOrganismFromJSON(){
+  const s = builderJSON.value.trim()
+  if(!s) return alert('Paste JSON first')
+  try{
+    const obj = JSON.parse(s)
+    if(!obj.cellList || !obj.genes) return alert('Invalid JSON')
+    pixelData = {}
+    const offsetX = Math.floor(pixelCanvas.width / 2)
+    const offsetY = Math.floor(pixelCanvas.height / 2)
+    for(const c of obj.cellList){
+      const gx = c.xOffset + offsetX
+      const gy = c.yOffset + offsetY
+      if(gx < 0 || gx >= pixelCanvas.width || gy < 0 || gy >= pixelCanvas.height) continue
+      pixelData[gx+','+gy] = { type: c.type, color: { r: clamp((obj.genes.r||0.6),0,1), g: clamp((obj.genes.g||0.6),0,1), b: clamp((obj.genes.b||0.4),0,1) }, props: c.props||{} }
+    }
+    drawPixelGrid()
+    updateCellsList()
+    builderProg.value = (obj.program || []).join(',')
+    builderR.value = obj.genes.r || 0.6
+    builderG.value = obj.genes.g || 0.6
+    builderB.value = obj.genes.b || 0.4
+    alert('Imported JSON into editor')
+  }catch(e){ alert('JSON parse error: ' + e.message) }
+}
+
+let placingActive = false
+let lastMouseGridX = 0
+let lastMouseGridY = 0
+placeOnMapBtn.addEventListener('click',()=>{
+  placingActive = !placingActive
+  placeOnMapBtn.textContent = placingActive ? 'Placing active: click world' : 'Place on Map'
+})
+pixelCanvas.addEventListener('dblclick',()=>{
+  initPixelEditor(gridWInput.value, gridHInput.value)
+  drawPixelGrid()
+  updateCellsList()
+})
+exportBtn.addEventListener('click',()=>{ const obj = buildOrganismFromEditor(); exportOrganism(obj) })
+importBtn.addEventListener('click',()=> importOrganismFromJSON())
+closeBuilder.addEventListener('click',()=> toggleBuilder(false))
+restartWithBtn.addEventListener('click',()=>{ const obj = buildOrganismFromEditor(); restartWithOrganism(obj) })
+
+function toggleBuilder(show){
+  builder.style.display = show ? 'block' : 'none'
+}
+addEventListener('keydown',(e)=>{
+  if(e.key === 'd' || e.key === 'D'){ toggleBuilder(true) }
+  if(e.key === 'Escape'){ placingActive = false; placeOnMapBtn.textContent = 'Place on Map'; toggleBuilder(false) }
+  if(e.key === 'p' || e.key === 'P'){ paused = !paused }
+  if(e.key === 'r' || e.key === 'R'){ seed() }
+  if(e.key === '+' || e.key === '='){ CONFIG.TICK_SPEED = clamp(CONFIG.TICK_SPEED * 1.5, 1, 400) }
+  if(e.key === '-' || e.key === '_'){ CONFIG.TICK_SPEED = clamp(CONFIG.TICK_SPEED / 1.5, 1, 400) }
+})
+
+screen.addEventListener('mousemove',(ev)=>{
+  const rect = screen.getBoundingClientRect()
+  const sx = ev.clientX - rect.left
+  const sy = ev.clientY - rect.top
+  const scale = Math.max(1, Math.floor(Math.min(screen.width / CONFIG.GRID_W, screen.height / CONFIG.GRID_H)))
+  const destW = scale * CONFIG.GRID_W
+  const destH = scale * CONFIG.GRID_H
+  const offX = Math.floor((screen.width - destW)/2)
+  const offY = Math.floor((screen.height - destH)/2)
+  const gx = Math.floor((sx - offX) / scale)
+  const gy = Math.floor((sy - offY) / scale)
+  lastMouseGridX = clamp(gx, 0, CONFIG.GRID_W-1)
+  lastMouseGridY = clamp(gy, 0, CONFIG.GRID_H-1)
+})
+
+screen.addEventListener('click',(ev)=>{
+  if(placingActive && builder.style.display === 'block'){
+    const obj = buildOrganismFromEditor()
+    const gx = lastMouseGridX
+    const gy = lastMouseGridY
+    spawnAgent(gx, gy, JSON.parse(JSON.stringify(obj.genes)), undefined)
+    const a = agents[agents.length-1]
+    if(a){ a.cellList = obj.cellList.map(c=>({ type:c.type, xOffset:c.xOffset, yOffset:c.yOffset, props: JSON.parse(JSON.stringify(c.props||{})) })); a.program = (obj.program||[]).slice(); a.x = gx; a.y = gy; computeDerived(a) }
+    placingActive = false
+    placeOnMapBtn.textContent = 'Place on Map'
+    return
+  }
+  const rect = screen.getBoundingClientRect()
+  const sx = ev.clientX - rect.left
+  const sy = ev.clientY - rect.top
+  const scale = Math.max(1, Math.floor(Math.min(screen.width / CONFIG.GRID_W, screen.height / CONFIG.GRID_H)))
+  const destW = scale * CONFIG.GRID_W
+  const destH = scale * CONFIG.GRID_H
+  const offX = Math.floor((screen.width - destW)/2)
+  const offY = Math.floor((screen.height - destH)/2)
+  const gx = Math.floor((sx - offX) / scale)
+  const gy = Math.floor((sy - offY) / scale)
+  if(gx<0||gy<0||gx>=CONFIG.GRID_W||gy>=CONFIG.GRID_H) return
+  let found = null
+  for(const a of agents){
+    for(const c of a.cellList){
+      const px = wrapX(Math.round(a.x + c.xOffset))
+      const py = wrapY(Math.round(a.y + c.yOffset))
+      if(px===gx && py===gy){ found = a; break }
+    }
+    if(found) break
+  }
+  if(!found) return
+  const info = {
+    energy: Math.round(found.energy*10)/10,
+    health: Math.round(found.health),
+    age: Math.round(found.age),
+    mass: Math.round((found._derived?.mass||0)*10)/10,
+    cells: found.cellList.length,
+    genes: { r:Math.round(found.genes.r*100)/100, g:Math.round(found.genes.g*100)/100, b:Math.round(found.genes.b*100)/100, aggression:Math.round(found.genes.aggression*100)/100, wAgent:Math.round((found.genes.wAgent||0)*100)/100, speed:Math.round(found.genes.speed*100)/100, perception:Math.round(found.genes.perception*100)/100, colorAversionR:Math.round(found.genes.colorAversionR*100)/100 },
+    derived: found._derived? { mass:Math.round(found._derived.mass*10)/10, armor:Math.round(found._derived.armor*10)/10, attack:Math.round(found._derived.attack*10)/10, brainPower:Math.round(found._derived.brainPower*100)/100, motors:found._derived.motors, mouths:found._derived.mouths } : {}
+  }
+  let txt = `energy: ${info.energy}\nhealth: ${info.health}\nage: ${info.age}\ncells: ${info.cells}\nmass: ${info.mass}\n\ngenes:\n`
+  for(const k in info.genes) txt += `  ${k}: ${info.genes[k]}\n`
+  txt += `\nderived:\n`
+  for(const k in info.derived) txt += `  ${k}: ${info.derived[k]}\n`
+  txt += `\nprogram:\n  ${found.program ? found.program.join(', ') : ''}\n\ncell types (first 20):\n`
+  txt += found.cellList.slice(0,20).map(c=>c.type + ' (' + c.xOffset + ',' + c.yOffset + ')').join(', ')
+  document.getElementById('inspectText').textContent = txt
+  document.getElementById('inspect').style.display = 'block'
+})
+
+screen.addEventListener('contextmenu',(e)=>{ e.preventDefault(); return false })
+
+exportBtn.addEventListener('click', ()=>{ const obj = buildOrganismFromEditor(); exportOrganism(obj) })
+importBtn.addEventListener('click', ()=> importOrganismFromJSON())
+
+presetPlant.addEventListener('click', ()=>{
+  pixelData = {}
+  initPixelEditor(12,12)
+  const list = ARCHETYPES.plant.cells
+  const centerX = Math.floor(pixelCanvas.width/2)
+  const centerY = Math.floor(pixelCanvas.height/2)
+  for(let i=0;i<list.length;i++){
+    const off = i - Math.floor(list.length/2)
+    const x = centerX + (off % 4)
+    const y = centerY + Math.floor(off/4)
+    pixelData[x+','+y] = { type:list[i], color:{r:0.2,g:0.9,b:0.2}, props: defaultCellProps(list[i]) }
+  }
+  builderR.value = 0.2; builderG.value = 0.9; builderB.value = 0.2
+  builderProg.value = 'photosynthesis'
+  drawPixelGrid()
+  updateCellsList()
+})
+presetHerb.addEventListener('click',()=>{
+  pixelData = {}
+  initPixelEditor(11,11)
+  const list = ARCHETYPES.herb.cells
+  const centerX = Math.floor(pixelCanvas.width/2)
+  const centerY = Math.floor(pixelCanvas.height/2)
+  for(let i=0;i<list.length;i++){
+    const offx = (i%3)-1
+    const offy = Math.floor(i/3)-1
+    const x = centerX + offx
+    const y = centerY + offy
+    pixelData[x+','+y] = { type:list[i], color:{r:0.34,g:0.75,b:0.4}, props: defaultCellProps(list[i]) }
+  }
+  builderR.value = 0.34; builderG.value = 0.75; builderB.value = 0.4
+  builderProg.value = 'cellMove,cellEatCorpse,cellDigest'
+  drawPixelGrid()
+  updateCellsList()
+})
+presetCarn.addEventListener('click',()=>{
+  pixelData = {}
+  initPixelEditor(11,11)
+  const list = ARCHETYPES.carn.cells
+  const centerX = Math.floor(pixelCanvas.width/2)
+  const centerY = Math.floor(pixelCanvas.height/2)
+  for(let i=0;i<list.length;i++){
+    const offx = (i%3)-1
+    const offy = Math.floor(i/3)-1
+    const x = centerX + offx
+    const y = centerY + offy
+    pixelData[x+','+y] = { type:list[i], color:{r:0.9,g:0.18,b:0.18}, props: defaultCellProps(list[i]) }
+  }
+  builderR.value = 0.9; builderG.value = 0.18; builderB.value = 0.18
+  builderProg.value = 'huntAndThink,cellMove,cellAttack'
+  drawPixelGrid()
+  updateCellsList()
+})
+presetScav.addEventListener('click',()=>{
+  pixelData = {}
+  initPixelEditor(11,11)
+  const list = ARCHETYPES.scav.cells
+  const centerX = Math.floor(pixelCanvas.width/2)
+  const centerY = Math.floor(pixelCanvas.height/2)
+  for(let i=0;i<list.length;i++){
+    const offx = (i%3)-1
+    const offy = Math.floor(i/3)-1
+    const x = centerX + offx
+    const y = centerY + offy
+    pixelData[x+','+y] = { type:list[i], color:{r:0.5,g:0.45,b:0.28}, props: defaultCellProps(list[i]) }
+  }
+  builderR.value = 0.5; builderG.value = 0.45; builderB.value = 0.28
+  builderProg.value = 'cellMove,cellEatCorpse,cellDigest'
+  drawPixelGrid()
+  updateCellsList()
+})
+
+toggleBuilder(false)
+</script>
+</body>
+</html>
